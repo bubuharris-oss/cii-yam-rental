@@ -9,7 +9,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <script src="https://unpkg.com/lucide@latest"></script>
+        <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
     <style>
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -321,7 +323,7 @@
     <footer class="bg-white border-t border-slate-200 py-4 mt-8">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <p class="font-semibold text-slate-700">Cik Yam Car Global Rental • Sistem Pengurusan Tempahan Kereta Sewa</p>
-            <p>Data disimpan secara automatik pada pelayar (<code class="text-slate-700 font-semibold">localStorage</code>)</p>
+            <p>Disambungkan secara langsung ke <code class="text-emerald-700 font-semibold">Firebase Firestore</code> (Real-Time Cloud)</p>
         </div>
     </footer>
 
@@ -888,6 +890,31 @@
         const MAX_DOC_FILE_BYTES = 5 * 1024 * 1024;
         const ALLOWED_DOC_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
+        const firebaseConfig = {
+            apiKey: "AIzaSyBlmiTvafzbo2yb3bTAwkjS9xgfvG9zLr8",
+            authDomain: "cikyam-global-rented.firebaseapp.com",
+            projectId: "cikyam-global-rented",
+            storageBucket: "cikyam-global-rented.firebasestorage.app",
+            messagingSenderId: "234842628085",
+            appId: "1:234842628085:web:94a12b819852193b3d8abc",
+            measurementId: "G-GG4LR9P9EE"
+        };
+
+        let db = null;
+        let firestoreReady = false;
+        let isApplyingRemoteSnapshot = false;
+        try {
+            if (window.firebase && !firebase.apps.length) {
+                firebase.initializeApp(firebaseConfig);
+            }
+            if (window.firebase && firebase.firestore) {
+                db = firebase.firestore();
+                firestoreReady = true;
+            }
+        } catch (fbErr) {
+            console.error('Ralat inisialisasi Firebase:', fbErr);
+        }
+
         function createInitialCars() {
             return [
                 { id: 'car-saga-13', model: 'Proton Saga VVT 1.3 (Auto)', plate: 'CEY 2145', rate: 110, status: 'Tersedia' },
@@ -1004,6 +1031,119 @@
             toastTimer: null
         };
 
+        async function syncCarToCloud(car) {
+            if (!firestoreReady || !db || !car || !car.id) return;
+            try {
+                await db.collection('cars').doc(String(car.id)).set(car, { merge: true });
+            } catch (err) {
+                console.error('Ralat simpan kereta ke Firebase:', err);
+                showToast('Amaran: Gagal menyelaraskan kereta ke Firebase. Semak Firestore Rules.');
+            }
+        }
+
+        async function deleteCarFromCloud(carId) {
+            if (!firestoreReady || !db || !carId) return;
+            try {
+                await db.collection('cars').doc(String(carId)).delete();
+            } catch (err) {
+                console.error('Ralat padam kereta di Firebase:', err);
+            }
+        }
+
+        async function syncBookingToCloud(booking) {
+            if (!firestoreReady || !db || !booking || !booking.id) return;
+            try {
+                const payload = { ...booking, updatedAt: Date.now() };
+                await db.collection('bookings').doc(String(booking.id)).set(payload, { merge: true });
+            } catch (err) {
+                console.error('Ralat simpan tempahan ke Firebase:', err);
+                try {
+                    const fallbackPayload = {
+                        ...booking,
+                        icImage: null,
+                        licenseImage: null,
+                        notes: (booking.notes ? booking.notes + ' ' : '') + '[Gambar terlalu besar untuk awan, dihantar via WA]',
+                        updatedAt: Date.now()
+                    };
+                    await db.collection('bookings').doc(String(booking.id)).set(fallbackPayload, { merge: true });
+                    showToast('Tempahan dihantar ke Admin (gambar dikecilkan/dihantar melalui WhatsApp).');
+                } catch (err2) {
+                    console.error('Ralat fallback Firebase:', err2);
+                    showToast('Amaran: Gagal hantar ke Firebase. Pastikan Firestore Database aktif (Test Mode).');
+                }
+            }
+        }
+
+        async function deleteBookingFromCloud(bookingId) {
+            if (!firestoreReady || !db || !bookingId) return;
+            try {
+                await db.collection('bookings').doc(String(bookingId)).delete();
+            } catch (err) {
+                console.error('Ralat padam tempahan di Firebase:', err);
+            }
+        }
+
+        async function syncAllToCloud() {
+            if (!firestoreReady || !db) return;
+            for (const c of state.cars) {
+                await syncCarToCloud(c);
+            }
+            for (const b of state.bookings) {
+                await syncBookingToCloud(b);
+            }
+        }
+
+        function startFirestoreRealtimeSync() {
+            if (!firestoreReady || !db) return;
+
+            db.collection('cars').onSnapshot(async (snapshot) => {
+                if (snapshot.empty) {
+                    const seedCars = state.cars.length > 0 ? state.cars : createInitialCars();
+                    for (const c of seedCars) {
+                        await syncCarToCloud(c);
+                    }
+                    return;
+                }
+                const cloudCars = [];
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    if (data && data.model) cloudCars.push({ id: doc.id, ...data });
+                });
+                if (cloudCars.length > 0) {
+                    state.cars = cloudCars;
+                    saveToStorage({ skipCloud: true });
+                    if (state.isCustomerMode) {
+                        initCustomerFormDefaults();
+                    } else {
+                        renderAll();
+                    }
+                }
+            }, (err) => {
+                console.error('Ralat mendengar koleksi cars Firebase:', err);
+            });
+
+            db.collection('bookings').onSnapshot((snapshot) => {
+                const cloudBookings = [];
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    if (data && data.customerName) cloudBookings.push({ id: doc.id, ...data });
+                });
+                cloudBookings.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+
+                if (!snapshot.empty) {
+                    state.bookings = cloudBookings;
+                    saveToStorage({ skipCloud: true });
+                    if (state.isCustomerMode) {
+                        calculateCustomerSummary();
+                    } else {
+                        renderAll();
+                    }
+                }
+            }, (err) => {
+                console.error('Ralat mendengar koleksi bookings Firebase:', err);
+            });
+        }
+
         function loadFromStorage() {
             try {
                 const rawCars = localStorage.getItem(STORAGE_KEYS.CARS);
@@ -1018,7 +1158,7 @@
                 if (!Array.isArray(state.bookings)) {
                     state.bookings = createInitialBookings();
                 }
-                saveToStorage();
+                saveToStorage({ skipCloud: true });
             } catch (err) {
                 console.error('Ralat membaca localStorage:', err);
                 state.cars = createInitialCars();
@@ -1042,13 +1182,11 @@
                         }));
                         localStorage.setItem(STORAGE_KEYS.BOOKINGS, JSON.stringify(stripped));
                         state.bookings = stripped;
-                        showToast('Storan penuh: Tempahan disimpan tanpa gambar dokumen besar.');
                         return true;
                     } catch (fallbackErr) {
                         console.error('Ralat storan fallback:', fallbackErr);
                     }
                 }
-                showToast('Amaran: Storan pelayar penuh. Gagal menyimpan data.');
                 return false;
             }
         }
@@ -1491,6 +1629,7 @@
             if (idx === -1) return;
             state.bookings[idx].bookingStatus = newStatus;
             saveToStorage();
+            syncBookingToCloud(state.bookings[idx]);
             renderAll();
             showToast(`Status tempahan dikemas kini kepada "${newStatus}".`);
         }
@@ -1505,6 +1644,7 @@
                 () => {
                     state.bookings = state.bookings.filter(b => b.id !== bookingId);
                     saveToStorage();
+                    deleteBookingFromCloud(bookingId);
                     renderAll();
                     showToast('Tempahan telah dipadam.');
                 }
@@ -1718,6 +1858,7 @@
             }
 
             saveToStorage();
+            syncBookingToCloud(record);
             closeBookingModal();
             renderAll();
         }
@@ -1922,7 +2063,7 @@
             if (file) processCustomerDocFile(file, kind);
         }
 
-        function compressImageDataUrl(file, maxWidth = 1024, quality = 0.72) {
+        function compressImageDataUrl(file, maxWidth = 800, quality = 0.62) {
             return new Promise((resolve, reject) => {
                 const reader = new FileReader();
                 reader.onerror = () => reject(new Error('Gagal membaca fail gambar.'));
@@ -1965,7 +2106,7 @@
             }
 
             try {
-                const dataUrl = await compressImageDataUrl(file, 1024, 0.72);
+                const dataUrl = await compressImageDataUrl(file, 800, 0.62);
                 state.customerDocs[kind] = dataUrl;
                 renderCustomerDocPreview(kind, dataUrl);
                 showToast(kind === 'ic' ? 'Gambar Kad Pengenalan dimuat naik.' : 'Gambar Lesen Memandu dimuat naik.');
@@ -2057,6 +2198,7 @@
 
             state.bookings.unshift(newBooking);
             saveToStorage({ stripDocsOnQuota: true });
+            syncBookingToCloud(newBooking);
 
             renderCustomerReceipt(newBooking);
             showToast('Tempahan anda telah dihantar! Resit sedia untuk dihantar ke WhatsApp Admin.');
@@ -2128,6 +2270,7 @@
                     state.cars = createInitialCars();
                     state.bookings = createInitialBookings();
                     saveToStorage();
+                    syncAllToCloud();
                     renderAll();
                     showToast('Data contoh telah dikembalikan kepada asal.');
                 }
@@ -2226,10 +2369,12 @@
                 return;
             }
 
+            let savedCar = null;
             if (editId) {
                 const idx = state.cars.findIndex(c => c.id === editId);
                 if (idx !== -1) {
                     state.cars[idx] = { ...state.cars[idx], model, plate, rate, status };
+                    savedCar = state.cars[idx];
                 }
                 showToast('Maklumat kereta berjaya dikemas kini.');
             } else {
@@ -2241,10 +2386,12 @@
                     status
                 };
                 state.cars.push(newCar);
+                savedCar = newCar;
                 showToast('Kereta baru berjaya ditambah ke senarai armada.');
             }
 
             saveToStorage();
+            if (savedCar) syncCarToCloud(savedCar);
             closeCarModal();
             renderAll();
         }
@@ -2259,6 +2406,7 @@
                 () => {
                     state.cars = state.cars.filter(c => c.id !== carId);
                     saveToStorage();
+                    deleteCarFromCloud(carId);
                     renderAll();
                     showToast('Kereta telah dipadam.');
                 }
@@ -2392,6 +2540,7 @@
         window.addEventListener('DOMContentLoaded', () => {
             updateHeaderDate();
             loadFromStorage();
+            startFirestoreRealtimeSync();
 
             try {
                 const params = new URLSearchParams(window.location.search);

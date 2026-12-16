@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ms">
-<head><meta name="google-site-verification" content="dtsxNPadfJRjlhLu-CrcNP_2baS1R3L6px_yfkD0w7c" />
+<head>
+    <meta name="google-site-verification" content="dtsxNPadfJRjlhLu-CrcNP_2baS1R3L6px_yfkD0w7c" />
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Cik Yam Car Global Rental - Sistem Pengurusan Tempahan Kereta Sewa</title>
@@ -2180,6 +2181,209 @@
             if (state.activeTab === 'schedule') renderScheduleTimeline();
             if (state.activeTab === 'cars') renderCarsGrid();
             lucide.createIcons();
+        }
+
+        // =====================================================================
+        // PENGURUSAN ARMADA KERETA & JADUAL 14 HARI
+        // =====================================================================
+        function openCarModal(carId = null) {
+            const form = document.getElementById('car-form');
+            if (form) form.reset();
+
+            if (carId) {
+                const car = state.cars.find(c => c.id === carId);
+                if (!car) return;
+                document.getElementById('car-modal-title').textContent = 'Kemaskini Kereta';
+                document.getElementById('car-edit-id').value = car.id;
+                document.getElementById('car-model-input').value = car.model || '';
+                document.getElementById('car-plate-input').value = car.plate || '';
+                document.getElementById('car-rate-input').value = car.rate || 100;
+                document.getElementById('car-status-input').value = car.status || 'Tersedia';
+            } else {
+                document.getElementById('car-modal-title').textContent = 'Tambah Kereta Baru';
+                document.getElementById('car-edit-id').value = '';
+                document.getElementById('car-status-input').value = 'Tersedia';
+            }
+
+            document.getElementById('car-modal').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function closeCarModal() {
+            document.getElementById('car-modal').classList.add('hidden');
+        }
+
+        function handleCarSubmit(e) {
+            e.preventDefault();
+            const editId = document.getElementById('car-edit-id').value;
+            const model = document.getElementById('car-model-input').value.trim();
+            const plate = document.getElementById('car-plate-input').value.trim().toUpperCase();
+            const rate = Math.max(1, Number(document.getElementById('car-rate-input').value) || 0);
+            const status = document.getElementById('car-status-input').value || 'Tersedia';
+
+            if (!model || !plate || rate <= 0) {
+                showToast('Sila isi model kereta, no. plat dan kadar sewa yang sah.');
+                return;
+            }
+
+            if (editId) {
+                const idx = state.cars.findIndex(c => c.id === editId);
+                if (idx !== -1) {
+                    state.cars[idx] = { ...state.cars[idx], model, plate, rate, status };
+                }
+                showToast('Maklumat kereta berjaya dikemas kini.');
+            } else {
+                const newCar = {
+                    id: 'car-' + Date.now(),
+                    model,
+                    plate,
+                    rate,
+                    status
+                };
+                state.cars.push(newCar);
+                showToast('Kereta baru berjaya ditambah ke senarai armada.');
+            }
+
+            saveToStorage();
+            closeCarModal();
+            renderAll();
+        }
+
+        function confirmDeleteCar(carId) {
+            const car = state.cars.find(c => c.id === carId);
+            if (!car) return;
+
+            openConfirmModal(
+                'Padam Kereta',
+                `Padam kenderaan ${car.model} (${car.plate}) daripada senarai armada?`,
+                () => {
+                    state.cars = state.cars.filter(c => c.id !== carId);
+                    saveToStorage();
+                    renderAll();
+                    showToast('Kereta telah dipadam.');
+                }
+            );
+        }
+
+        function renderCarsGrid() {
+            const container = document.getElementById('cars-grid-container');
+            if (!container) return;
+
+            const activeCarIds = new Set(
+                state.bookings.filter(b => b.bookingStatus === 'Aktif').map(b => b.carId)
+            );
+
+            container.innerHTML = state.cars.map(car => {
+                const isRented = activeCarIds.has(car.id);
+                let badgeHtml = '';
+                if (car.status === 'Servis') {
+                    badgeHtml = '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">Servis</span>';
+                } else if (isRented) {
+                    badgeHtml = '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">Sedang Disewa</span>';
+                } else {
+                    badgeHtml = '<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Tersedia</span>';
+                }
+
+                return `
+                    <div class="border border-slate-200 rounded-2xl p-4 bg-slate-50/50 flex flex-col justify-between gap-4">
+                        <div class="space-y-2">
+                            <div class="flex items-start justify-between gap-2">
+                                <div>
+                                    <h3 class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(car.model)}</h3>
+                                    <span class="inline-block mt-1 px-2 py-0.5 rounded bg-slate-200/80 font-mono text-xs font-bold text-slate-800">${escapeHtml(car.plate)}</span>
+                                </div>
+                                ${badgeHtml}
+                            </div>
+                            <p class="text-sm font-extrabold text-emerald-700 pt-1">RM ${Number(car.rate || 0).toLocaleString('ms-MY')} <span class="text-xs font-semibold text-slate-500">/ hari</span></p>
+                        </div>
+
+                        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-200/80">
+                            <button type="button" onclick="openCarModal('${car.id}')"
+                                class="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 cursor-pointer">
+                                <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                                <span>Edit</span>
+                            </button>
+                            <button type="button" onclick="confirmDeleteCar('${car.id}')"
+                                class="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer">
+                                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                                <span>Padam</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+        }
+
+        function renderScheduleTimeline() {
+            const container = document.getElementById('schedule-timeline-container');
+            if (!container) return;
+
+            const today = new Date();
+            const days = [];
+            for (let i = 0; i < 14; i++) {
+                const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+                days.push({
+                    key: toDateKey(d),
+                    startMs: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0).getTime(),
+                    endMs: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime(),
+                    label: d.toLocaleDateString('ms-MY', { day: '2-digit', month: 'short' }),
+                    weekday: d.toLocaleDateString('ms-MY', { weekday: 'short' })
+                });
+            }
+
+            const headerCells = days.map(day => `
+                <th class="px-2.5 py-2.5 text-center border-b border-l border-slate-200 bg-slate-50 min-w-[74px]">
+                    <div class="text-[11px] font-bold text-slate-400 uppercase">${day.weekday}</div>
+                    <div class="text-xs font-extrabold text-slate-800">${day.label}</div>
+                </th>
+            `).join('');
+
+            const rowsHtml = state.cars.map(car => {
+                const carBookings = state.bookings.filter(b =>
+                    b.carId === car.id && (b.bookingStatus === 'Aktif' || b.bookingStatus === 'Menunggu')
+                );
+
+                const dayCells = days.map(day => {
+                    const match = carBookings.find(b => {
+                        const s = new Date(b.pickupDateTime).getTime();
+                        const e = new Date(b.returnDateTime).getTime();
+                        if (isNaN(s) || isNaN(e)) return false;
+                        return s <= day.endMs && e >= day.startMs;
+                    });
+
+                    if (match && match.bookingStatus === 'Aktif') {
+                        return `<td class="px-1.5 py-2 text-center border-b border-l border-slate-200 bg-rose-100/80 text-rose-800 text-[11px] font-bold" title="${escapeHtml(match.customerName)}">Disewa</td>`;
+                    }
+                    if (match && match.bookingStatus === 'Menunggu') {
+                        return `<td class="px-1.5 py-2 text-center border-b border-l border-slate-200 bg-amber-100/80 text-amber-900 text-[11px] font-bold" title="${escapeHtml(match.customerName)}">Tempah</td>`;
+                    }
+                    return `<td class="px-1.5 py-2 text-center border-b border-l border-slate-200 bg-emerald-50/60 text-emerald-700 text-[11px] font-semibold">Kosong</td>`;
+                }).join('');
+
+                return `
+                    <tr>
+                        <td class="px-3.5 py-2.5 border-b border-slate-200 bg-white sticky left-0 z-10">
+                            <div class="text-xs font-extrabold text-slate-900">${escapeHtml(car.model)}</div>
+                            <div class="text-[11px] font-mono font-bold text-slate-500">${escapeHtml(car.plate)} • RM${car.rate}/hari</div>
+                        </td>
+                        ${dayCells}
+                    </tr>
+                `;
+            }).join('');
+
+            container.innerHTML = `
+                <table class="w-full border-collapse text-left">
+                    <thead>
+                        <tr>
+                            <th class="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 text-xs font-extrabold text-slate-700 sticky left-0 z-10 min-w-[180px]">Kenderaan</th>
+                            ${headerCells}
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            `;
         }
 
         // =====================================================================
